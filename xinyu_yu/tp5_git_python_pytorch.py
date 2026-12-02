@@ -1,6 +1,6 @@
 import marimo
 
-__generated_with = "0.25.0"
+__generated_with = "0.25.1"
 app = marimo.App(
     width="medium",
     app_title="TD 5 - Mini-TP Git, Python et PyTorch",
@@ -22,12 +22,25 @@ def _():
     from sklearn.linear_model import LogisticRegression
     from torch.utils.data import DataLoader, TensorDataset
 
-    sys.path.insert(0, str(Path(mo.notebook_dir()) / "outils"))
+    sys.path.insert(0, str(Path(mo.notebook_dir()).parent / "outils"))
     import tests_tp5 as tests
     import tp_utils as tp
 
     plt.rcParams["figure.dpi"] = 90
-    return DataLoader, LogisticRegression, Path, TensorDataset, load_digits, mo, nn, np, plt, tests, torch, tp
+    return (
+        DataLoader,
+        LogisticRegression,
+        Path,
+        TensorDataset,
+        load_digits,
+        mo,
+        nn,
+        np,
+        plt,
+        tests,
+        torch,
+        tp,
+    )
 
 
 @app.cell(hide_code=True)
@@ -333,7 +346,8 @@ def _(mo):
     mo.md(r"""
     **Votre réponse :**
 
-    ...
+
+    Ces fichiers sont trop lourds pour GitHub et on peut les recréer. Un autre membre fait `uv sync` pour l'environnement et relance le code pour télécharger les données ou réentraîner le modèle.
     """)
     return
 
@@ -360,20 +374,22 @@ def _(mo):
     return
 
 
-@app.cell
-def _():
-    def formes():
-        """Vos réponses : un tuple par question."""
-        # TODO 1
-        raise NotImplementedError("À compléter")
-    return (formes,)
+@app.function
+def formes():
+    """Vos réponses : un tuple par question."""
+    a = (8, 8)
+    b = (1797, 64)
+    c = (8, 8)
+    d = (1797,)
+    e = (1797, 1, 8, 8)
+    return a, b, c, d, e
 
 
 @app.cell(hide_code=True)
-def _(formes, mo, tests, tp):
+def _(mo, tests, tp):
     ok_todo1, _affichage = tp.verifier(tests.tests_formes(formes), mo)
     _affichage
-    return (ok_todo1,)
+    return
 
 
 @app.cell(hide_code=True)
@@ -418,8 +434,11 @@ def _(mo):
 def _(np):
     def normaliser(X_train, X):
         """Centre et réduit chaque colonne de X avec la moyenne et l'écart-type de X_train."""
-        # TODO 2
-        raise NotImplementedError("À compléter")
+        moyenne = X_train.mean(axis=0)
+        ecart = X_train.std(axis=0)
+        ecart = np.where(ecart == 0, 1, ecart)
+        return (X - moyenne) / ecart
+
     return (normaliser,)
 
 
@@ -444,16 +463,17 @@ def _(mo):
 
 
 @app.cell
-def _(nn):
+def _(nn, torch):
     class Classifieur(nn.Module):
         def __init__(self):
             super().__init__()
-            # TODO 3 : définissez les couches
-            raise NotImplementedError("À compléter")
+            self.cachee = nn.Linear(64, 32)
+            self.sortie = nn.Linear(32, 10)
 
         def forward(self, x):  # x : (n, 64)
-            # TODO 3 : renvoyez les scores, de forme (n, 10)
-            raise NotImplementedError("À compléter")
+            x = torch.relu(self.cachee(x))
+            return self.sortie(x)
+
     return (Classifieur,)
 
 
@@ -477,7 +497,19 @@ def _(mo):
 
 
 @app.cell
-def _(DataLoader, TensorDataset, X_tr, X_va, mo, normaliser, ok_todo2, torch, tp, y_tr, y_va):
+def _(
+    DataLoader,
+    TensorDataset,
+    X_tr,
+    X_va,
+    mo,
+    normaliser,
+    ok_todo2,
+    torch,
+    tp,
+    y_tr,
+    y_va,
+):
     tp.bloquer_si(not ok_todo2, mo, "Terminez le TODO 2 pour préparer les données.")
     _x_tr = torch.tensor(normaliser(X_tr, X_tr), dtype=torch.float32)
     _x_va = torch.tensor(normaliser(X_tr, X_va), dtype=torch.float32)
@@ -501,17 +533,23 @@ def _(mo):
     return
 
 
-@app.cell
-def _(np):
-    def une_epoque(modele, chargeur, critere, optimiseur):
-        """Parcourt une fois les données d'entraînement. Renvoie la moyenne des pertes des lots."""
-        # TODO 4
-        raise NotImplementedError("À compléter")
-    return (une_epoque,)
+@app.function
+def une_epoque(modele, chargeur, critere, optimiseur):
+    """Parcourt une fois les données d'entraînement. Renvoie la moyenne des pertes des lots."""
+    modele.train()
+    pertes = []
+    for x, y in chargeur:
+        optimiseur.zero_grad()
+        scores = modele(x)
+        perte = critere(scores, y)
+        perte.backward()
+        optimiseur.step()
+        pertes.append(perte.item())
+    return sum(pertes) / len(pertes)
 
 
 @app.cell(hide_code=True)
-def _(mo, tests, tp, une_epoque):
+def _(mo, tests, tp):
     ok_todo4, _affichage = tp.verifier(tests.tests_une_epoque(une_epoque), mo)
     _affichage
     return (ok_todo4,)
@@ -533,8 +571,16 @@ def _(mo):
 def _(torch):
     def evaluer(modele, chargeur):
         """Taux de bonnes réponses du modèle sur les données du chargeur."""
-        # TODO 5
-        raise NotImplementedError("À compléter")
+        modele.eval()
+        bons = 0
+        total = 0
+        with torch.no_grad():
+            for x, y in chargeur:
+                predictions = modele(x).argmax(dim=1)
+                bons += (predictions == y).sum().item()
+                total += len(y)
+        return bons / total
+
     return (evaluer,)
 
 
@@ -558,8 +604,26 @@ def _(mo):
 
 
 @app.cell
-def _(Classifieur, LogisticRegression, X_tr, X_va, chargeur, chargeur_val, evaluer, mo, nn, normaliser, ok_todo3,
-      ok_todo4, ok_todo5, plt, torch, tp, une_epoque, y_tr, y_va):
+def _(
+    Classifieur,
+    LogisticRegression,
+    X_tr,
+    X_va,
+    chargeur,
+    chargeur_val,
+    evaluer,
+    mo,
+    nn,
+    normaliser,
+    ok_todo3,
+    ok_todo4,
+    ok_todo5,
+    plt,
+    torch,
+    tp,
+    y_tr,
+    y_va,
+):
     tp.bloquer_si(not (ok_todo3 and ok_todo4 and ok_todo5), mo, "Terminez les TODO 3, 4 et 5 pour lancer l'entraînement.")
     torch.manual_seed(0)
     modele = Classifieur()
@@ -601,7 +665,7 @@ def _(mo):
     mo.md(r"""
     **Votre réponse :**
 
-    ...
+    Non, le réseau fait un peu moins bien (96,8 % contre 98,2 %). Mais il n'y a eu qu'un entraînement, donc il faudrait relancer avec d'autres graines pour voir si l'écart reste.
     """)
     return
 
@@ -621,12 +685,14 @@ def _(mo):
 @app.cell
 def _(Classifieur, torch):
     def sauver(modele, chemin):
-        # TODO 6
-        raise NotImplementedError("À compléter")
+        torch.save(modele.state_dict(), chemin)
 
     def recharger(chemin):
-        # TODO 6
-        raise NotImplementedError("À compléter")
+        modele = Classifieur()
+        modele.load_state_dict(torch.load(chemin))
+        modele.eval()
+        return modele
+
     return recharger, sauver
 
 
@@ -640,7 +706,18 @@ def _(Classifieur, Path, mo, recharger, sauver, tests, tp):
 
 
 @app.cell
-def _(Path, chargeur_val, evaluer, mo, modele, ok_todo6, recharger, sauver, score_final, tp):
+def _(
+    Path,
+    chargeur_val,
+    evaluer,
+    mo,
+    modele,
+    ok_todo6,
+    recharger,
+    sauver,
+    score_final,
+    tp,
+):
     tp.bloquer_si(not ok_todo6, mo, "Terminez le TODO 6.")
     _chemin = Path(mo.notebook_dir()) / "sorties" / "mini_tp_classifieur.pt"
     sauver(modele, _chemin)
@@ -672,8 +749,8 @@ def _(mo):
     mo.md(r"""
     **Votre réponse :**
 
-    1. ...
-    2. ...
+    1. Linear prend la dernière dimension, donc (32, 8, 8) devient 256 lignes de 8 valeurs. Le 64x32 correspond aux poids de la première couche, et 8 ne correspond pas à 64.
+    2. `x = x.reshape(len(x), -1)` avant d'appeler le modèle, pour avoir (32, 64).
     """)
     return
 

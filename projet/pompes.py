@@ -32,7 +32,7 @@ CAPTEURS = [
     "Pressure", "Temperature", "Thermocouple", "Voltage", "Volume Flow RateRMS"
 ]
 
-TAILLE_FENETRE = 30
+TAILLE_FENETRE = 48
 
 
     
@@ -83,10 +83,6 @@ def separer_fichiers(donnees):
     return train_val, test
 
 
-
-
-
-
 def couper_avant_anomalie(df, taille_fenetre):
     """découpe un fichier (dataframe) en 2 tableaux : début sain (avant l'introduction d'anomalies) et sa suite, à partir de l'arrivée de l'anomalie
     ainsi que une liste y qui spécifie si X_suite[i] est une anomalie"""
@@ -101,8 +97,6 @@ def couper_avant_anomalie(df, taille_fenetre):
     X_suite, y_suite = X[debut_val:], y[debut_val:]
     
     return X_sain, X_suite, y_suite 
-
-
 
 
 #On sépare les fichiers entre ceux pour entraînement et validation et ceux pour test -> listes de dataframes
@@ -160,8 +154,6 @@ def construire_dataset(donnees, taille_fenetre=30):
     test_normalisation = normaliser(series_train[0][:5])
     test_normalisation_2 = scalerTest.transform(series_train[0][:5])
 
-    
-
     for fichier in series_train:
         train_normalise.append(normaliser(fichier))
 
@@ -176,14 +168,36 @@ def construire_dataset(donnees, taille_fenetre=30):
     print(f"len train_normalise[0] : {len(train_normalise[0])}")
     print(f"len_test_fenetres : {len(test_fenetres)}")
     print(f"len test_fenetres[0] : {len(test_fenetres[0])}")
+    print(test_fenetres.shape)
+
+    return test_fenetres
 
 
-
-construire_dataset(skab_dict, TAILLE_FENETRE)
+t = construire_dataset(skab_dict, TAILLE_FENETRE)
     
 
 
+class AutoencodeurConv(nn.Module):
+    def __init__(self, canaux):
+        super().__init__()
+        self.encodeur = nn.Sequential(
+            nn.Conv1d(canaux, 16, 5, stride=2, padding=2), nn.ReLU(),   # longueur divisée par 2
+            nn.Conv1d(16, 32, 5, stride=2, padding=2), nn.ReLU(),       # encore divisée par 2
+            nn.Conv1d(32, 8, 3, padding=1))                             # le code : 8 canaux
+        self.decodeur = nn.Sequential(
+            nn.ConvTranspose1d(8, 32, 4, stride=2, padding=1), nn.ReLU(),   # longueur multipliée par 2
+            nn.ConvTranspose1d(32, 16, 4, stride=2, padding=1), nn.ReLU(),
+            nn.Conv1d(16, canaux, 3, padding=1))
 
+    def forward(self, x):                   # x : (lot, temps, canaux)
+        code = self.encodeur(x.transpose(1, 2))
+        return self.decodeur(code).transpose(1, 2)
+
+autoencodeur = AutoencodeurConv(t.shape[2])
+
+autoencodeur, pertes = tp.entrainer_autoencodeur(autoencodeur, t, epoques=2)
+
+print(pertes)
 
 
 

@@ -32,6 +32,8 @@ CAPTEURS = [
     "Pressure", "Temperature", "Thermocouple", "Voltage", "Volume Flow RateRMS"
 ]
 
+TAILLE_FENETRE = 30
+
 
     
 
@@ -52,8 +54,8 @@ def creer_fenetres(df,labels = None , taille_fenetre=30, pas=5):
 
 
 def separer_fichiers(donnees):
-    #sépare les dataframes obtenus avec tp.charger_skab en une liste d'entraînement/validation et une liste de test
-    
+    """sépare les dataframes obtenus avec tp.charger_skab en une liste entraînement/validation et une liste réservée
+    exclusivement au test que les modèles ne verront pas pendant l'entraînement"""
     train_val, test = [], []
     for groupe in ["valve1", "valve2", "other"]:
         nb_test = math.ceil(len(donnees[groupe]) * 0.2)
@@ -68,7 +70,8 @@ def separer_fichiers(donnees):
 
 
 def couper_avant_anomalie(df, taille_fenetre):
-    """2. Découpe un fichier en deux tableaux : (début sain, suite avec anomalies)."""
+    """découpe un fichier (dataframe) en 2 tableaux : début sain (avant l'introduction d'anomalies) et sa suite, à partir de l'arrivée de l'anomalie
+    ainsi que une liste y qui spécifie si X_suite[i] est une anomalie"""
     X = df[CAPTEURS].values
     y = df["anomaly"].values
     
@@ -79,7 +82,7 @@ def couper_avant_anomalie(df, taille_fenetre):
     debut_val = max(0, idx_anom - taille_fenetre + 1)
     X_suite, y_suite = X[debut_val:], y[debut_val:]
     
-    return X_sain, X_suite, y_suite    
+    return X_sain, X_suite, y_suite 
 
 
 
@@ -87,15 +90,49 @@ def couper_avant_anomalie(df, taille_fenetre):
 #On sépare les fichiers entre ceux pour entraînement et validation et ceux pour test -> listes de dataframes
 #Le but ici est d'empêcher les modèles de voir les données de test pendant l'entraînement
 train_val_fichiers, test_fichiers = separer_fichiers(skab_dict)
-train_val_fichiers.append(skab_dict["anomaly-free"])
+#train_val_fichiers.append(skab_dict["anomaly-free"])
 print("----")
 print(f"train_val_fichiers : {len(train_val_fichiers)}")
 print(f"test_fichiers : {len(test_fichiers)}")
 
-#On construit ensuite une li
 
-x_sain, x_suite, y_suite = couper_avant_anomalie(skab_dict["valve1"][0], 30)
-print((type(x_sain)))
 
-series_train = [skab_dict["anomaly-free"][CAPTEURS].values]
-print(type(series_train[0]))
+def construire_dataset(donnees, taille_fenetre=30):
+
+    #train_val_fichiers et test_fichiers sont des listes de dataframes
+    train_val_fichiers, test_fichiers = separer_fichiers(donnees)
+
+    #les trois series sont une serie de np.array, un array pour chaque fichier
+    series_train = [donnees["anomaly-free"][CAPTEURS].values]
+    series_val = []
+    series_test = []
+    print("-----")
+    print(type(series_train))
+    print(type(series_train[0]))
+
+
+    for fichier in train_val_fichiers:
+        x_sain, x_suite, y_suite = couper_avant_anomalie(fichier, taille_fenetre)
+        if len(x_sain) > taille_fenetre:
+            series_train.append(x_sain)
+        if len(x_suite) > taille_fenetre:
+            series_val.append((x_suite, y_suite))
+
+    for fichier in test_fichiers:
+        x = fichier[CAPTEURS].values
+        y = fichier["anomaly"].values
+        if len(x) > taille_fenetre:
+            series_test.append((x, y))
+    #à la fin de ces transformations, les membres de series_train[i] (avec i pour chaque fichier), sont des lignes contenant les valeurs pour chaque CAPTEUR
+    #les membres de series_test[i] et series_val[i] sont des tuples (valeurs, étiquette = 1.0 ou 0.0)
+
+
+
+construire_dataset(skab_dict, TAILLE_FENETRE)
+    
+
+
+
+
+
+

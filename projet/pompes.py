@@ -52,6 +52,24 @@ def creer_fenetres(df,labels = None , taille_fenetre=30, pas=5):
         return np.array(fenetres), np.array(l)
     return np.array(fenetres)
 
+def creer_fenetres2(valeurs, labels, taille_fenetres=30, pas=3):
+    fenetres=[]
+    l = []
+
+    print("-----test creer fenetre 1------")
+    print(valeurs)
+    np.append(fenetres, valeurs[:5])
+    print(fenetres)
+
+    
+    for i in range(0,len(valeurs) - taille_fenetres + 1, pas):
+        fenetres.append(valeurs[i:i+taille_fenetres])
+        if labels is not None:
+            est_anormal = float(np.any(labels[i:i + taille_fenetres] == 1))
+            l.append(est_anormal)
+    if labels is not None:
+        return np.array(fenetres), np.array(l)
+    return np.array(fenetres)
 
 def separer_fichiers(donnees):
     """sépare les dataframes obtenus avec tp.charger_skab en une liste entraînement/validation et une liste réservée
@@ -95,9 +113,20 @@ print("----")
 print(f"train_val_fichiers : {len(train_val_fichiers)}")
 print(f"test_fichiers : {len(test_fichiers)}")
 
+def normaliser(valeurs):
+    moyenne = valeurs.mean(axis=0)
+    ecart_type = valeurs.std(axis=0)
+
+    valeurs_normalisees = (valeurs - moyenne) / ecart_type
+
+    return valeurs_normalisees    
 
 
 def construire_dataset(donnees, taille_fenetre=30):
+
+    train_normalise = []
+    validation_normalise = []
+    test_normalie = []
 
     #train_val_fichiers et test_fichiers sont des listes de dataframes
     train_val_fichiers, test_fichiers = separer_fichiers(donnees)
@@ -125,6 +154,28 @@ def construire_dataset(donnees, taille_fenetre=30):
             series_test.append((x, y))
     #à la fin de ces transformations, les membres de series_train[i] (avec i pour chaque fichier), sont des lignes contenant les valeurs pour chaque CAPTEUR
     #les membres de series_test[i] et series_val[i] sont des tuples (valeurs, étiquette = 1.0 ou 0.0)
+
+    scalerTest = StandardScaler().fit(np.vstack(series_train[0][:5]))
+
+    test_normalisation = normaliser(series_train[0][:5])
+    test_normalisation_2 = scalerTest.transform(series_train[0][:5])
+
+    
+
+    for fichier in series_train:
+        train_normalise.append(normaliser(fichier))
+
+
+    print("----")
+    print(train_normalise[0][:3])
+    print(train_normalise[0].shape)
+
+    print("------")
+    test_fenetres = creer_fenetres2(train_normalise[0], labels=None, taille_fenetres=TAILLE_FENETRE)
+    print(test_fenetres[0])
+    print(f"len train_normalise[0] : {len(train_normalise[0])}")
+    print(f"len_test_fenetres : {len(test_fenetres)}")
+    print(f"len test_fenetres[0] : {len(test_fenetres[0])}")
 
 
 

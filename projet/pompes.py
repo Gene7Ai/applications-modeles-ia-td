@@ -55,12 +55,6 @@ def creer_fenetres(df,labels = None , taille_fenetre=30, pas=5):
 def creer_fenetres2(valeurs, labels, taille_fenetres=30, pas=3):
     fenetres=[]
     l = []
-
-    print("-----test creer fenetre 1------")
-    print(valeurs)
-    np.append(fenetres, valeurs[:5])
-    print(fenetres)
-
     
     for i in range(0,len(valeurs) - taille_fenetres + 1, pas):
         fenetres.append(valeurs[i:i+taille_fenetres])
@@ -99,28 +93,23 @@ def couper_avant_anomalie(df, taille_fenetre):
     return X_sain, X_suite, y_suite 
 
 
-#On sépare les fichiers entre ceux pour entraînement et validation et ceux pour test -> listes de dataframes
-#Le but ici est d'empêcher les modèles de voir les données de test pendant l'entraînement
-train_val_fichiers, test_fichiers = separer_fichiers(skab_dict)
-#train_val_fichiers.append(skab_dict["anomaly-free"])
-print("----")
-print(f"train_val_fichiers : {len(train_val_fichiers)}")
-print(f"test_fichiers : {len(test_fichiers)}")
-
-def normaliser(valeurs):
-    moyenne = valeurs.mean(axis=0)
-    ecart_type = valeurs.std(axis=0)
+def normaliser(valeurs, moyenne=None, ecart_type=None):
+    if moyenne is None or ecart_type is None: 
+        moyenne = valeurs.mean(axis=0)
+        ecart_type = valeurs.std(axis=0)
 
     valeurs_normalisees = (valeurs - moyenne) / ecart_type
 
-    return valeurs_normalisees    
+    return valeurs_normalisees, moyenne, ecart_type
 
 
-def construire_dataset(donnees, taille_fenetre=30):
+
+
+def construire_dataset(donnees, taille_fenetre=48):
 
     train_normalise = []
     validation_normalise = []
-    test_normalie = []
+    test_normalise = []
 
     #train_val_fichiers et test_fichiers sont des listes de dataframes
     train_val_fichiers, test_fichiers = separer_fichiers(donnees)
@@ -129,9 +118,6 @@ def construire_dataset(donnees, taille_fenetre=30):
     series_train = [donnees["anomaly-free"][CAPTEURS].values]
     series_val = []
     series_test = []
-    print("-----")
-    print(type(series_train))
-    print(type(series_train[0]))
 
 
     for fichier in train_val_fichiers:
@@ -149,32 +135,74 @@ def construire_dataset(donnees, taille_fenetre=30):
     #à la fin de ces transformations, les membres de series_train[i] (avec i pour chaque fichier), sont des lignes contenant les valeurs pour chaque CAPTEUR
     #les membres de series_test[i] et series_val[i] sont des tuples (valeurs, étiquette = 1.0 ou 0.0)
 
-    scalerTest = StandardScaler().fit(np.vstack(series_train[0][:5]))
 
-    test_normalisation = normaliser(series_train[0][:5])
-    test_normalisation_2 = scalerTest.transform(series_train[0][:5])
+    #for fichier in series_train:
+    #    train_normalise.append(normaliser(fichier))
 
-    for fichier in series_train:
-        train_normalise.append(normaliser(fichier))
+    _, moyenne_train, ecart_type_train = normaliser(np.vstack(series_train))
+
+    fenetres_train = []
+    for serie in series_train :
+        serie_normalisee, _,  _, = normaliser(serie, moyenne_train, ecart_type_train)
+        fenetres_train.append(creer_fenetres2(serie_normalisee, labels=None,taille_fenetres=taille_fenetre))
+    X_train = np.concatenate(fenetres_train, axis=0)
+
+    fenetres_val_x, fenetres_val_y = [], []
+    for x,y in series_val:
+        serie_normalisee, _, _, = normaliser(x, moyenne_train, ecart_type_train)
+        fx, fy = creer_fenetres2(serie_normalisee, labels= y, taille_fenetres=taille_fenetre)
+        fenetres_val_x.append(fx)
+        fenetres_val_y.append(fy)
+    X_val = np.concatenate(fenetres_val_x, axis=0)
+    Y_val = np.concatenate(fenetres_val_y, axis=0)
 
 
-    print("----")
-    print(train_normalise[0][:3])
-    print(train_normalise[0].shape)
+    fenetres_test_x, fenetres_test_y = [], []
+    for x,y in series_test:
+        serie_normalisee, _, _, normaliser(x, moyenne_train, ecart_type_train)
+        fx, fy = creer_fenetres2(serie_normalisee, labels=y, taille_fenetres=taille_fenetre)
+        fenetres_test_x.append(fx)
+        fenetres_test_y.append(fy)
+    X_test = np.concatenate(fenetres_test_x, axis=0)
+    Y_test = np.concatenate(fenetres_test_y, axis=0)
+
+
 
     print("------")
-    test_fenetres = creer_fenetres2(train_normalise[0], labels=None, taille_fenetres=TAILLE_FENETRE)
-    print(test_fenetres[0])
-    print(f"len train_normalise[0] : {len(train_normalise[0])}")
-    print(f"len_test_fenetres : {len(test_fenetres)}")
-    print(f"len test_fenetres[0] : {len(test_fenetres[0])}")
-    print(test_fenetres.shape)
-
-    return test_fenetres
-
-
-t = construire_dataset(skab_dict, TAILLE_FENETRE)
+    print(f"X_train.shape: {X_train.shape}")
+    print(f"X_val.shape: {X_val.shape}")
     
+
+    return X_train, (X_val, Y_val), (X_test, Y_test)
+
+
+data_train, data_val, data_test = construire_dataset(skab_dict, TAILLE_FENETRE)
+
+def entrainer_ACP(X_train):
+    X_plat = X_train.reshape(len(X_train), -1)
+
+    pca = PCA(n_components=0.9, random_state=42)
+    pca.fit(X_plat)
+
+    return pca
+
+acp = entrainer_ACP(data_train)
+
+def score_acp(acp_modele, X):
+    '''Calcule la MSE de reconstruction pour chaque fenêtre du jeu de données fourni'''
+    X_plat = X.reshape(len(X), -1)
+    X_transforme = acp_modele.transform(X_plat)
+    X_reconstruit = acp_modele.inverse_transform(X_transforme)
+
+    return np.mean((X_plat - X_reconstruit) ** 2, axis=1)
+
+scores_val = score_acp(acp, data_val[0])
+print("----- Scores validation -----")
+print(f"len_scores_val : {len(scores_val)}")
+print(f"len X_val : {len(data_val[0])}")
+print(scores_val[:5])
+
+
 
 
 class AutoencodeurConv(nn.Module):
@@ -193,11 +221,17 @@ class AutoencodeurConv(nn.Module):
         code = self.encodeur(x.transpose(1, 2))
         return self.decodeur(code).transpose(1, 2)
 
-autoencodeur = AutoencodeurConv(t.shape[2])
+#autoencodeur = AutoencodeurConv(data_train.shape[2])
 
-autoencodeur, pertes = tp.entrainer_autoencodeur(autoencodeur, t, epoques=2)
+#autoencodeur, pertes = tp.entrainer_autoencodeur(autoencodeur, data_train, epoques=5)
 
-print(pertes)
+#print(pertes)
 
+
+print("---------- PARTIE TEST DIMENSIONS -----------")
+
+test_dimensions_fichier_train, test_dimensions_fichier_test = separer_fichiers(skab_dict)
+
+print(len(np.vstack(test_dimensions_fichier_train)))
 
 

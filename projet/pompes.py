@@ -59,7 +59,8 @@ def creer_fenetres2(valeurs, labels, taille_fenetres=30, pas=3):
     for i in range(0,len(valeurs) - taille_fenetres + 1, pas):
         fenetres.append(valeurs[i:i+taille_fenetres])
         if labels is not None:
-            est_anormal = float(np.any(labels[i:i + taille_fenetres] == 1))
+            proportion_anormale = np.mean(labels[i : i + taille_fenetres] == 1)
+            est_anormal = float(proportion_anormale > 0.5)
             l.append(est_anormal)
     if labels is not None:
         return np.array(fenetres), np.array(l)
@@ -221,6 +222,30 @@ def precision_rappel(scores, etiquettes, seuil):
     
     return precision, rappel
 
+def evaluer_cout(scores, etiquettes, seuil, cout_alerte=5, cout_oubli=100):
+    """Calcule le nombre de faux positifs, de faux négatifs, la précision, le rappel
+    ainsi que le cout total en se basant sur les couts donnés"""
+    alertes = scores > seuil
+    
+    vrais_positifs = int((alertes & (etiquettes == 1)).sum())
+    fausses_alertes = int((alertes & (etiquettes == 0)).sum())
+    anomalies_manquees = int((~alertes & (etiquettes == 1)).sum())
+    
+    cout_total = (cout_alerte * fausses_alertes) + (cout_oubli * anomalies_manquees)
+    
+    nb_alertes = alertes.sum()
+    nb_anomalies = (etiquettes == 1).sum()
+    precision = float(vrais_positifs / nb_alertes) if nb_alertes > 0 else 0.0
+    rappel = float(vrais_positifs / nb_anomalies) if nb_anomalies > 0 else 0.0
+    
+    return {
+        "fausses_alertes": fausses_alertes,
+        "anomalies_manquees": anomalies_manquees,
+        "cout_total": cout_total,
+        "precision": precision,
+        "rappel": rappel,
+    }
+
 
 
 def trouver_meilleur_seuil(scores, etiquettes, beta=2.0):
@@ -240,15 +265,39 @@ def trouver_meilleur_seuil(scores, etiquettes, beta=2.0):
         f_beta = (1 + beta**2) * (p * r) / denominateur if denominateur > 0 else 0.0
         f_beta_scores.append(f_beta)
 
-    meilleur_f1_arg = np.argmax(f_beta_scores)
-    return seuils_candidats[meilleur_f1_arg], f_beta_scores[meilleur_f1_arg]
+    meilleur_idx = int(np.argmax(f_beta_scores))
+    meilleur_seuil = float(seuils_candidats[meilleur_idx])
+    meilleur_f_beta = float(f_beta_scores[meilleur_idx])
 
+    return meilleur_seuil, meilleur_f_beta
+
+def trouver_seuil_cout_metier(scores_val, y_val, cout_alerte=5, cout_oubli=100):
+    """
+    Cherce le centile qui minimise le cout métier toal et renvoie le seuil optimal
+    """
+    centiles = np.arange(1, 100)
+    couts = []
+    
+    for c in centiles:
+        seuil_candidat = np.percentile(scores_val, c)
+        bilan = evaluer_cout(scores_val, y_val, seuil_candidat, cout_alerte, cout_oubli)
+        couts.append(bilan["cout_total"])
+        
+    meilleur_idx = int(np.argmin(couts))
+    meilleur_centile = int(centiles[meilleur_idx])
+    seuil_optimal = float(np.percentile(scores_val, meilleur_centile))
+    
+    return seuil_optimal, meilleur_centile
 
 precision_val_acp, rappel_val_acp = precision_rappel(scores_val, data_val[1], 0.1)
 print(f"[0.1] : precision_val : {precision_val_acp}, rappel_val : {rappel_val_acp}")
-meileur_seuil, _ = trouver_meilleur_seuil(scores_val, data_val[1])
-precision_val_acp, rappel_val_acp = precision_rappel(scores_val, data_val[1], meileur_seuil)
-print(f"[{meileur_seuil}] : precision_val : {precision_val_acp}\n rappel_val : {rappel_val_acp}")
+meilleur_seuil, meilleur_f_beta = trouver_meilleur_seuil(scores_val, data_val[1], 1.0)
+precision_val_acp, rappel_val_acp = precision_rappel(scores_val, data_val[1], meilleur_seuil)
+print(f"[{meilleur_seuil}] : precision_val : {precision_val_acp}, rappel_val : {rappel_val_acp}, f_beta : {meilleur_f_beta}")
+
+scores_test = score_acp(acp, data_test[0])
+precision_val_acp, rappel_val_acp = precision_rappel(scores_test, data_test[1], meilleur_seuil)
+print(f"[{meilleur_seuil}] : precision_test : {precision_val_acp}, rappel_test : {rappel_val_acp}")
 
 
 

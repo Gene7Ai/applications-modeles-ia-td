@@ -92,6 +92,12 @@ def couper_avant_anomalie(df, taille_fenetre):
     
     return X_sain, X_suite, y_suite 
 
+def couper_apres_temps(df, taille_fenetre):
+    X = df[CAPTEURS].values
+    y = df["anomaly"].values
+
+    X_debut
+
 
 def normaliser(valeurs, moyenne=None, ecart_type=None):
     if moyenne is None or ecart_type is None: 
@@ -197,10 +203,52 @@ def score_acp(acp_modele, X):
     return np.mean((X_plat - X_reconstruit) ** 2, axis=1)
 
 scores_val = score_acp(acp, data_val[0])
-print("----- Scores validation -----")
-print(f"len_scores_val : {len(scores_val)}")
-print(f"len X_val : {len(data_val[0])}")
-print(scores_val[:5])
+
+
+print("----- precision / rappel -----")
+
+
+def precision_rappel(scores, etiquettes, seuil):
+    """Renvoie (precision, rappel) pour les alertes scores > seuil."""
+    alertes = scores > seuil
+    vrais_positifs = (alertes & (etiquettes == 1)).sum()
+    
+    nb_alertes = alertes.sum()
+    nb_anomalies = (etiquettes == 1).sum()
+    
+    precision = float(vrais_positifs / nb_alertes) if nb_alertes > 0 else 0.0
+    rappel = float(vrais_positifs / nb_anomalies) if nb_anomalies > 0 else 0.0
+    
+    return precision, rappel
+
+
+
+def trouver_meilleur_seuil(scores, etiquettes, beta=2.0):
+    """Utilise le score F_beta pour donner plus de poids aux oublis qu'aux fausses alertes"""
+    min = np.min(scores)
+    max = np.max(scores)
+
+    seuils_candidats = np.linspace(min, max, 200)
+    precisions  = []
+    rappels = []
+    f_beta_scores = []
+    APs = []
+
+    for seuil in seuils_candidats:
+        p, r = precision_rappel(scores, etiquettes, seuil)
+        denominateur = (beta**2 * p) + r
+        f_beta = (1 + beta**2) * (p * r) / denominateur if denominateur > 0 else 0.0
+        f_beta_scores.append(f_beta)
+
+    meilleur_f1_arg = np.argmax(f_beta_scores)
+    return seuils_candidats[meilleur_f1_arg], f_beta_scores[meilleur_f1_arg]
+
+
+precision_val_acp, rappel_val_acp = precision_rappel(scores_val, data_val[1], 0.1)
+print(f"[0.1] : precision_val : {precision_val_acp}, rappel_val : {rappel_val_acp}")
+meileur_seuil, _ = trouver_meilleur_seuil(scores_val, data_val[1])
+precision_val_acp, rappel_val_acp = precision_rappel(scores_val, data_val[1], meileur_seuil)
+print(f"[{meileur_seuil}] : precision_val : {precision_val_acp}\n rappel_val : {rappel_val_acp}")
 
 
 
@@ -228,10 +276,6 @@ class AutoencodeurConv(nn.Module):
 #print(pertes)
 
 
-print("---------- PARTIE TEST DIMENSIONS -----------")
 
-test_dimensions_fichier_train, test_dimensions_fichier_test = separer_fichiers(skab_dict)
-
-print(len(np.vstack(test_dimensions_fichier_train)))
 
 

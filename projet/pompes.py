@@ -13,6 +13,7 @@ import torch.nn as nn
 from sklearn.decomposition import PCA
 from sklearn.preprocessing import StandardScaler
 from sklearn.ensemble import IsolationForest
+from sklearn.metrics import average_precision_score, precision_recall_curve
 import math
 
 DOSSIER_PROJET = Path(__file__).resolve().parent
@@ -21,7 +22,6 @@ import tp_utils as tp
 
 
 skab_dict =  tp.charger_skab()
-print(len(skab_dict))
 anomaly_free_df = skab_dict["anomaly-free"]
 valve1_list = skab_dict["valve1"]
 valve2_list = skab_dict["valve2"]
@@ -66,16 +66,23 @@ def creer_fenetres2(valeurs, labels, taille_fenetres=30, pas=3):
         return np.array(fenetres), np.array(l)
     return np.array(fenetres)
 
-def separer_fichiers(donnees):
+def separer_fichiers(donnees, experiences="all"):
     """sépare les dataframes obtenus avec tp.charger_skab en une liste entraînement/validation et une liste réservée
-    exclusivement au test que les modèles ne verront pas pendant l'entraînement"""
+    exclusivement au test que les modèles ne verront pas pendant l'entraînement
+    Si grouper_experiences est True, les expériences sont mélangées"""
     train_val, test = [], []
-    for groupe in ["valve1", "valve2", "other"]:
-        nb_test = math.ceil(len(donnees[groupe]) * 0.2)
+
+    groupes = ["valve1", "valve2", "other"] if experiences == "all" else [experiences]
+
+    for groupe in groupes:
+        if groupe not in donnees:
+            raise ValueError(f"Groupe inconnu : {groupe}")
         dfs = donnees[groupe]
+        nb_test = max(1, math.ceil(len(dfs) * 0.2))
         train_val.extend(dfs[:-nb_test])
         test.extend(dfs[-nb_test:])
     return train_val, test
+    
 
 
 def couper_avant_anomalie(df, taille_fenetre):
@@ -93,12 +100,6 @@ def couper_avant_anomalie(df, taille_fenetre):
     
     return X_sain, X_suite, y_suite 
 
-def couper_apres_temps(df, taille_fenetre):
-    X = df[CAPTEURS].values
-    y = df["anomaly"].values
-
-    X_debut
-
 
 def normaliser(valeurs, moyenne=None, ecart_type=None):
     if moyenne is None or ecart_type is None: 
@@ -112,14 +113,9 @@ def normaliser(valeurs, moyenne=None, ecart_type=None):
 
 
 
-def construire_dataset(donnees, taille_fenetre=48):
-
-    train_normalise = []
-    validation_normalise = []
-    test_normalise = []
-
+def construire_dataset(donnees, taille_fenetre=48, experiences="all"):
     #train_val_fichiers et test_fichiers sont des listes de dataframes
-    train_val_fichiers, test_fichiers = separer_fichiers(donnees)
+    train_val_fichiers, test_fichiers = separer_fichiers(donnees, experiences)
 
     #les trois series sont une serie de np.array, un array pour chaque fichier
     series_train = [donnees["anomaly-free"][CAPTEURS].values]
@@ -135,16 +131,15 @@ def construire_dataset(donnees, taille_fenetre=48):
             series_val.append((x_suite, y_suite))
 
     for fichier in test_fichiers:
-        x = fichier[CAPTEURS].values
-        y = fichier["anomaly"].values
+        #On évalue à partir de la 400ème seconde pour comparer au protocole du TP
+        x = fichier[CAPTEURS].values[400:]
+        y = fichier["anomaly"].values[400:]
         if len(x) > taille_fenetre:
             series_test.append((x, y))
     #à la fin de ces transformations, les membres de series_train[i] (avec i pour chaque fichier), sont des lignes contenant les valeurs pour chaque CAPTEUR
     #les membres de series_test[i] et series_val[i] sont des tuples (valeurs, étiquette = 1.0 ou 0.0)
 
-
-    #for fichier in series_train:
-    #    train_normalise.append(normaliser(fichier))
+    #On normalise sur le jeu d'entraînement
 
     _, moyenne_train, ecart_type_train = normaliser(np.vstack(series_train))
 
@@ -166,24 +161,62 @@ def construire_dataset(donnees, taille_fenetre=48):
 
     fenetres_test_x, fenetres_test_y = [], []
     for x,y in series_test:
-        serie_normalisee, _, _, normaliser(x, moyenne_train, ecart_type_train)
+        serie_normalisee, _, _ = normaliser(x, moyenne_train, ecart_type_train)
         fx, fy = creer_fenetres2(serie_normalisee, labels=y, taille_fenetres=taille_fenetre)
         fenetres_test_x.append(fx)
         fenetres_test_y.append(fy)
     X_test = np.concatenate(fenetres_test_x, axis=0)
     Y_test = np.concatenate(fenetres_test_y, axis=0)
 
-
-
-    print("------")
-    print(f"X_train.shape: {X_train.shape}")
-    print(f"X_val.shape: {X_val.shape}")
-    
-
     return X_train, (X_val, Y_val), (X_test, Y_test)
 
 
-data_train, data_val, data_test = construire_dataset(skab_dict, TAILLE_FENETRE)
+
+
+def construire_dataset_protocole_b(donnees, taille_fenetre=48, pas_train=3, pas_eval=1, experiences="all"):
+    train_val_fichiers, test_fichiers = separer_fichiers(donnees, experiences)
+    tous_fichiers = train_val_fichiers + test_fichiers
+
+    # On garde anomaly-free dans le train (normalisé sur lui-même)
+    x_af = donnees["anomaly-free"][CAPTEURS].values
+    x_af_norm, _, _ = normaliser(x_af)
+    fenetres_train = [creer_fenetres2(x_af_norm, labels=None, taille_fenetres=taille_fenetre, pas=pas_train)]
+
+    fenetres_val_x, fenetres_val_y = [], []
+    fenetres_test_x, fenetres_test_y = [], []
+
+    # Ensemble des fichiers destinés au test final (pour comparer sur les mêmes fins de fichiers)
+    ids_test = {id(df) for df in test_fichiers}
+
+    for df in tous_fichiers:
+        x_sain, x_suite, y_suite = couper_avant_anomalie(df, taille_fenetre)
+        if len(x_sain) < taille_fenetre or len(x_suite) < taille_fenetre:
+            continue
+
+        # Spécificité Protocole B : normalisation LOCALE sur le début sain de CE fichier
+        x_sain_norm, mu_local, sd_local = normaliser(x_sain)
+        x_suite_norm, _, _ = normaliser(x_suite, mu_local, sd_local)
+
+        # Le début sain de chaque fichier enrichit le Train
+        fenetres_train.append(
+            creer_fenetres2(x_sain_norm, labels=None, taille_fenetres=taille_fenetre, pas=pas_train)
+        )
+
+        # La suite du fichier va en Validation ou en Test
+        fx, fy = creer_fenetres2(x_suite_norm, labels=y_suite, taille_fenetres=taille_fenetre, pas=pas_eval)
+        if id(df) in ids_test:
+            fenetres_test_x.append(fx)
+            fenetres_test_y.append(fy)
+        else:
+            fenetres_val_x.append(fx)
+            fenetres_val_y.append(fy)
+
+    X_train = np.concatenate(fenetres_train, axis=0)
+    X_val, y_val = np.concatenate(fenetres_val_x, axis=0), np.concatenate(fenetres_val_y, axis=0)
+    X_test, y_test = np.concatenate(fenetres_test_x, axis=0), np.concatenate(fenetres_test_y, axis=0)
+
+    return X_train, (X_val, y_val), (X_test, y_test)
+
 
 def entrainer_ACP(X_train):
     X_plat = X_train.reshape(len(X_train), -1)
@@ -193,8 +226,6 @@ def entrainer_ACP(X_train):
 
     return pca
 
-acp = entrainer_ACP(data_train)
-
 def score_acp(acp_modele, X):
     '''Calcule la MSE de reconstruction pour chaque fenêtre du jeu de données fourni'''
     X_plat = X.reshape(len(X), -1)
@@ -202,11 +233,6 @@ def score_acp(acp_modele, X):
     X_reconstruit = acp_modele.inverse_transform(X_transforme)
 
     return np.mean((X_plat - X_reconstruit) ** 2, axis=1)
-
-scores_val = score_acp(acp, data_val[0])
-
-
-print("----- precision / rappel -----")
 
 
 def precision_rappel(scores, etiquettes, seuil):
@@ -237,6 +263,7 @@ def evaluer_cout(scores, etiquettes, seuil, cout_alerte=5, cout_oubli=100):
     nb_anomalies = (etiquettes == 1).sum()
     precision = float(vrais_positifs / nb_alertes) if nb_alertes > 0 else 0.0
     rappel = float(vrais_positifs / nb_anomalies) if nb_anomalies > 0 else 0.0
+    ap = average_precision_score(etiquettes, scores)
     
     return {
         "fausses_alertes": fausses_alertes,
@@ -244,7 +271,10 @@ def evaluer_cout(scores, etiquettes, seuil, cout_alerte=5, cout_oubli=100):
         "cout_total": cout_total,
         "precision": precision,
         "rappel": rappel,
+        "ap": ap
     }
+
+
 
 
 
@@ -289,17 +319,6 @@ def trouver_seuil_cout_metier(scores_val, y_val, cout_alerte=5, cout_oubli=100):
     
     return seuil_optimal, meilleur_centile
 
-precision_val_acp, rappel_val_acp = precision_rappel(scores_val, data_val[1], 0.1)
-print(f"[0.1] : precision_val : {precision_val_acp}, rappel_val : {rappel_val_acp}")
-meilleur_seuil, meilleur_f_beta = trouver_meilleur_seuil(scores_val, data_val[1], 1.0)
-precision_val_acp, rappel_val_acp = precision_rappel(scores_val, data_val[1], meilleur_seuil)
-print(f"[{meilleur_seuil}] : precision_val : {precision_val_acp}, rappel_val : {rappel_val_acp}, f_beta : {meilleur_f_beta}")
-
-scores_test = score_acp(acp, data_test[0])
-precision_val_acp, rappel_val_acp = precision_rappel(scores_test, data_test[1], meilleur_seuil)
-print(f"[{meilleur_seuil}] : precision_test : {precision_val_acp}, rappel_test : {rappel_val_acp}")
-
-
 
 
 class AutoencodeurConv(nn.Module):
@@ -318,11 +337,44 @@ class AutoencodeurConv(nn.Module):
         code = self.encodeur(x.transpose(1, 2))
         return self.decodeur(code).transpose(1, 2)
 
-#autoencodeur = AutoencodeurConv(data_train.shape[2])
+"""autoencodeur = AutoencodeurConv(data_train.shape[2])
 
-#autoencodeur, pertes = tp.entrainer_autoencodeur(autoencodeur, data_train, epoques=5)
+autoencodeur, pertes = tp.entrainer_autoencodeur(autoencodeur, data_train, epoques=5)
 
-#print(pertes)
+print(f"pertes : {pertes}")"""
+
+
+print("-----------------------------------")
+
+data_train1, data_val1, data_test1 = construire_dataset(skab_dict, TAILLE_FENETRE)
+data_train2, data_val2, data_test2 = construire_dataset_protocole_b(skab_dict, TAILLE_FENETRE)
+
+acp1 = entrainer_ACP(data_train1)
+acp2 = entrainer_ACP(data_train2)
+
+scores_val1 = score_acp(acp1, data_val1[0])
+scores_val2 = score_acp(acp2, data_val2[0])
+
+s1, _ = trouver_seuil_cout_metier(scores_val1, data_val1[1])
+s2, _ = trouver_seuil_cout_metier(scores_val2, data_val2[1])
+
+cout_val1 = evaluer_cout(scores_val1, data_val1[1], s1)
+cout_val2 = evaluer_cout(scores_val2, data_val2[1], s2)
+
+print(f"résultats validation protocole 1 :{cout_val1}")
+print(f"résultats validation protocole 2 : {cout_val2}")
+
+scores_test1 = score_acp(acp1, data_test1[0])
+scores_test2 = score_acp(acp2, data_test2[0])
+
+cout_test1 = evaluer_cout(scores_test1, data_test1[1], s1)
+cout_test2 = evaluer_cout(scores_test2, data_test2[1], s2)
+
+print("-------")
+
+print(f"résultats test protocole 1 :{cout_test1}")
+print(f"résultats test protocole 2 : {cout_test2}")
+
 
 
 

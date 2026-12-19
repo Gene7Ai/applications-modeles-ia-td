@@ -15,6 +15,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.ensemble import IsolationForest
 from sklearn.metrics import average_precision_score, precision_recall_curve
 import math
+import torch
 
 DOSSIER_PROJET = Path(__file__).resolve().parent
 sys.path.insert(0, str(DOSSIER_PROJET.parent / "outils"))
@@ -111,8 +112,6 @@ def normaliser(valeurs, moyenne=None, ecart_type=None):
     return valeurs_normalisees, moyenne, ecart_type
 
 
-
-
 def construire_dataset(donnees, taille_fenetre=48, experiences="all"):
     #train_val_fichiers et test_fichiers sont des listes de dataframes
     train_val_fichiers, test_fichiers = separer_fichiers(donnees, experiences)
@@ -171,38 +170,39 @@ def construire_dataset(donnees, taille_fenetre=48, experiences="all"):
     return X_train, (X_val, Y_val), (X_test, Y_test)
 
 
-
-
 def construire_dataset_protocole_b(donnees, taille_fenetre=48, pas_train=3, pas_eval=1, experiences="all"):
     train_val_fichiers, test_fichiers = separer_fichiers(donnees, experiences)
     tous_fichiers = train_val_fichiers + test_fichiers
 
-    # On garde anomaly-free dans le train (normalisé sur lui-même)
-    x_af = donnees["anomaly-free"][CAPTEURS].values
-    x_af_norm, _, _ = normaliser(x_af)
-    fenetres_train = [creer_fenetres2(x_af_norm, labels=None, taille_fenetres=taille_fenetre, pas=pas_train)]
-
+    # Protocole B pur : on ne met PAS anomaly-free, uniquement les 400 premières secondes de chaque expérience
+    fenetres_train = []
     fenetres_val_x, fenetres_val_y = [], []
     fenetres_test_x, fenetres_test_y = [], []
 
-    # Ensemble des fichiers destinés au test final (pour comparer sur les mêmes fins de fichiers)
     ids_test = {id(df) for df in test_fichiers}
 
     for df in tous_fichiers:
-        x_sain, x_suite, y_suite = couper_avant_anomalie(df, taille_fenetre)
-        if len(x_sain) < taille_fenetre or len(x_suite) < taille_fenetre:
+        X = df[CAPTEURS].values
+        y = df["anomaly"].values
+
+        if len(X) <= 400 + taille_fenetre:
             continue
 
-        # Spécificité Protocole B : normalisation LOCALE sur le début sain de CE fichier
-        x_sain_norm, mu_local, sd_local = normaliser(x_sain)
+        # 1. Découpe fixe à 400 secondes (comme dans l'étape 9 du TP)
+        x_debut = X[:400]
+        x_suite = X[400:]
+        y_suite = y[400:]
+
+        # 2. Normalisation LOCALE sur les 400 premières secondes de CE fichier
+        x_debut_norm, mu_local, sd_local = normaliser(x_debut)
         x_suite_norm, _, _ = normaliser(x_suite, mu_local, sd_local)
 
-        # Le début sain de chaque fichier enrichit le Train
+        # 3. Les 400 premières secondes vont dans X_train
         fenetres_train.append(
-            creer_fenetres2(x_sain_norm, labels=None, taille_fenetres=taille_fenetre, pas=pas_train)
+            creer_fenetres2(x_debut_norm, labels=None, taille_fenetres=taille_fenetre, pas=pas_train)
         )
 
-        # La suite du fichier va en Validation ou en Test
+        # 4. La suite (à partir de t=400) va en Validation ou en Test
         fx, fy = creer_fenetres2(x_suite_norm, labels=y_suite, taille_fenetres=taille_fenetre, pas=pas_eval)
         if id(df) in ids_test:
             fenetres_test_x.append(fx)
@@ -290,32 +290,6 @@ def evaluer_cout(scores, etiquettes, seuil, cout_alerte=5, cout_oubli=100):
     }
 
 
-
-
-
-def trouver_meilleur_seuil(scores, etiquettes, beta=2.0):
-    """Utilise le score F_beta pour donner plus de poids aux oublis qu'aux fausses alertes"""
-    min = np.min(scores)
-    max = np.max(scores)
-
-    seuils_candidats = np.linspace(min, max, 200)
-    precisions  = []
-    rappels = []
-    f_beta_scores = []
-    APs = []
-
-    for seuil in seuils_candidats:
-        p, r = precision_rappel(scores, etiquettes, seuil)
-        denominateur = (beta**2 * p) + r
-        f_beta = (1 + beta**2) * (p * r) / denominateur if denominateur > 0 else 0.0
-        f_beta_scores.append(f_beta)
-
-    meilleur_idx = int(np.argmax(f_beta_scores))
-    meilleur_seuil = float(seuils_candidats[meilleur_idx])
-    meilleur_f_beta = float(f_beta_scores[meilleur_idx])
-
-    return meilleur_seuil, meilleur_f_beta
-
 def trouver_seuil_cout_metier(scores_val, y_val, cout_alerte=5, cout_oubli=100):
     """
     Cherce le centile qui minimise le cout métier toal et renvoie le seuil optimal
@@ -351,6 +325,36 @@ class AutoencodeurConv(nn.Module):
     def forward(self, x):                   # x : (lot, temps, canaux)
         code = self.encodeur(x.transpose(1, 2))
         return self.decodeur(code).transpose(1, 2)
+
+def entrainer_autoencodeur(autoencodeur, X_train, epoques=10, taille_lot=64, lr=1e-3):
+    autoencodeur.train()
+    optimiseur = torch.optim.Adam(autoencodeur.parameters(), lr=lr)
+    perte_mse = nn.MSELoss()
+
+    pertes = []
+    for _ in range(epoques):
+        permutation = np.random.permutation(len(X_train))
+        for i in range(0, len(X_train), taille_lot):
+            indices = permutation[i:i + taille_lot]
+            lot = torch.tensor(X_train[indices], dtype=torch.float32)
+
+            optimiseur.zero_grad()
+            sortie = autoencodeur(lot)
+            perte = perte_mse(sortie, lot)
+            perte.backward()
+            optimiseur.step()
+
+        pertes.append(perte.item())
+
+    return autoencodeur, pertes
+
+def score_autoencodeur(autoencodeur, X):
+    autoencodeur.eval()
+    with torch.no_grad():
+        X_tensor = torch.tensor(X, dtype=torch.float32)
+        sortie = autoencodeur(X_tensor)
+        mse = ((sortie - X_tensor) ** 2).mean(dim=(1, 2)).numpy()
+    return mse
 
 """autoencodeur = AutoencodeurConv(data_train.shape[2])
 
@@ -401,3 +405,32 @@ print(cout_if)
 
 
 
+autoencodeur = AutoencodeurConv(len(CAPTEURS))
+autoencodeur, pertes = entrainer_autoencodeur(autoencodeur, data_train1, epoques=20)
+print(pertes)
+
+scores_val_ae_1 = score_autoencodeur(autoencodeur, data_val1[0])
+s4, _ = trouver_seuil_cout_metier(scores_val_ae_1, data_val1[1])
+cout_ae = evaluer_cout(scores_val_ae_1, data_val1[1], s4)
+print(cout_ae)
+scores_val_ae_2 = score_autoencodeur(autoencodeur, data_val2[0])
+s5, _ = trouver_seuil_cout_metier(scores_val_ae_2, data_val2[1])
+cout_ae2 = evaluer_cout(scores_val_ae_2, data_val2[1], s5)
+print(cout_ae2)
+print("------ autoencodeur test -------")
+
+scores_test_ae_1 = score_autoencodeur(autoencodeur, data_test1[0])
+cout_test_ae = evaluer_cout(scores_test_ae_1, data_test1[1], s4)
+print(f"résultats test autoencodeur protocole 1 : {cout_test_ae}")
+scores_test_ae_2 = score_autoencodeur(autoencodeur, data_test2[0])
+cout_test_ae2 = evaluer_cout(scores_test_ae_2, data_test2[1], s5)
+print(f"résultats test autoencodeur protocole 2 : {cout_test_ae2}")
+
+def classification():
+    skab_dataset = tp.charger_skab()
+    
+
+
+def lancer(entrainer=False):
+    DOSSIER_RESULTATS = DOSSIER_PROJET / "resultats"
+    DOSSIER_RESULTATS.mkdir(exist_ok=True)

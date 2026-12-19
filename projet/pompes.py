@@ -217,14 +217,24 @@ def construire_dataset_protocole_b(donnees, taille_fenetre=48, pas_train=3, pas_
 
     return X_train, (X_val, y_val), (X_test, y_test)
 
-
+#pouet
 def entrainer_ACP(X_train):
+    """Entraîne une ACP sur le jeu d'entraînement aplati et la renvoie"""
     X_plat = X_train.reshape(len(X_train), -1)
 
     pca = PCA(n_components=0.9, random_state=42)
     pca.fit(X_plat)
 
     return pca
+
+def entrainer_IsolationForest(X_train):
+    """Entraîne une Isolation Forest sur le jeu d'entraînement aplati et la renvoie"""
+    X_plat = X_train.reshape(len(X_train), -1)
+
+    iforest = IsolationForest(n_estimators=200, contamination='auto', random_state=42)
+    iforest.fit(X_plat)
+
+    return iforest
 
 def score_acp(acp_modele, X):
     '''Calcule la MSE de reconstruction pour chaque fenêtre du jeu de données fourni'''
@@ -233,6 +243,11 @@ def score_acp(acp_modele, X):
     X_reconstruit = acp_modele.inverse_transform(X_transforme)
 
     return np.mean((X_plat - X_reconstruit) ** 2, axis=1)
+
+def score_if(if_modele, X):
+    X_plat = X.reshape(len(X), -1)
+
+    return -if_modele.score_samples(X_plat)
 
 
 def precision_rappel(scores, etiquettes, seuil):
@@ -375,8 +390,14 @@ print("-------")
 print(f"résultats test protocole 1 :{cout_test1}")
 print(f"résultats test protocole 2 : {cout_test2}")
 
+print("------ isolation forest -------")
+test_if = entrainer_IsolationForest(data_train1)
 
+score_val_if_test = score_if(test_if, data_val1[0])
+s3, _ = trouver_seuil_cout_metier(score_val_if_test, data_val1[1])
 
+cout_if = evaluer_cout(score_val_if_test, data_val1[1], s3)
+print(cout_if)
 
 
 

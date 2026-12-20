@@ -10,12 +10,13 @@ import time
 
 import defauts_rares
 import inspection
+import pompes
 
 debut = time.perf_counter()
 entrainer = "--entrainer" in sys.argv
 
 inspection.lancer(entrainer)
 defauts_rares.lancer(entrainer)
-# à venir : pompes.lancer(entrainer)
+pompes.lancer(entrainer)
 
 print(f"Pipeline terminé en {(time.perf_counter() - debut) / 60:.1f} minutes")

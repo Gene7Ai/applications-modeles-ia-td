@@ -39,23 +39,6 @@ COUT_ALERTE = 5
 COUT_OUBLI = 100
 
 
-    
-
-def creer_fenetres(df,labels = None , taille_fenetre=30, pas=5):
-    #transforme une série de données
-    fenetres = []
-    l = []
-    
-    for i in range(0, len(df - taille_fenetre + 1, pas)):
-        fenetres.append(df[i : i + taille_fenetre])
-        if labels is not None:
-            est_anormal = float(np.any(y[i:i + taille_fenetre] == 1))
-            l.append(est_anormal)
-        
-    if labels is not None :
-        return np.array(fenetres), np.array(l)
-    return np.array(fenetres)
-
 def creer_fenetres2(valeurs, labels, taille_fenetres=30, pas=3):
     fenetres=[]
     l = []
@@ -104,7 +87,6 @@ def couper_avant_anomalie(df, taille_fenetre):
     
     return X_sain, X_suite, y_suite 
 
-
 def normaliser(valeurs, moyenne=None, ecart_type=None):
     if moyenne is None or ecart_type is None: 
         moyenne = valeurs.mean(axis=0)
@@ -147,20 +129,6 @@ def construire_dataset(donnees, pas_train=3, pas_eval=1, taille_fenetre=48, expe
                 series_train.append(x_sain)
             if len(x_suite) > taille_fenetre:
                 series_val.append((x_suite, y_suite))
-
-    """for fichier in train_val_fichiers:
-        x_sain, x_suite, y_suite = couper_avant_anomalie(fichier, taille_fenetre)
-        if len(x_sain) > taille_fenetre:
-            series_train.append(x_sain)
-        if len(x_suite) > taille_fenetre:
-            series_val.append((x_suite, y_suite))
-
-    for fichier in test_fichiers:
-        #On évalue à partir de la 400ème seconde pour comparer au protocole du TP
-        x = fichier[CAPTEURS].values[400:]
-        y = fichier["anomaly"].values[400:]
-        if len(x) > taille_fenetre:
-            series_test.append((x, y))"""
     #à la fin de ces transformations, les membres de series_train[i] (avec i pour chaque fichier), sont des lignes contenant les valeurs pour chaque CAPTEUR
     #les membres de series_test[i] et series_val[i] sont des tuples (valeurs, étiquette = 1.0 ou 0.0)
 
@@ -200,7 +168,6 @@ def construire_dataset_protocole_b(donnees, taille_fenetre=48, pas_train=3, pas_
     train_val_fichiers, test_fichiers = separer_fichiers(donnees, experiences)
     tous_fichiers = train_val_fichiers + test_fichiers
 
-    # Protocole B pur : on ne met PAS anomaly-free, uniquement les 400 premières secondes de chaque expérience
     fenetres_train = []
     fenetres_val_x, fenetres_val_y = [], []
     fenetres_test_x, fenetres_test_y = [], []
@@ -214,21 +181,21 @@ def construire_dataset_protocole_b(donnees, taille_fenetre=48, pas_train=3, pas_
         if len(X) <= 400 + taille_fenetre:
             continue
 
-        # 1. Découpe fixe à 400 secondes (comme dans l'étape 9 du TP)
+        #Découpe à 400 secondes 
         x_debut = X[:400]
         x_suite = X[400:]
         y_suite = y[400:]
 
-        # 2. Normalisation LOCALE sur les 400 premières secondes de CE fichier
+        #Normalisation sur les 400 premières secondes du fichier
         x_debut_norm, mu_local, sd_local = normaliser(x_debut)
         x_suite_norm, _, _ = normaliser(x_suite, mu_local, sd_local)
 
-        # 3. Les 400 premières secondes vont dans X_train
+        # Les 400 premières secondes vont dans X_train
         fenetres_train.append(
             creer_fenetres2(x_debut_norm, labels=None, taille_fenetres=taille_fenetre, pas=pas_train)
         )
 
-        # 4. La suite (à partir de t=400) va en Validation ou en Test
+        # La suite va en validation ou en test
         fx, fy = creer_fenetres2(x_suite_norm, labels=y_suite, taille_fenetres=taille_fenetre, pas=pas_eval)
         if id(df) in ids_test:
             fenetres_test_x.append(fx)
@@ -271,6 +238,7 @@ def score_acp(acp_modele, X):
     return np.mean((X_plat - X_reconstruit) ** 2, axis=1)
 
 def score_if(if_modele, X):
+    """Calcule le score d'anomalie pour chaque fenêtre du jeu de données fourni"""
     X_plat = X.reshape(len(X), -1)
 
     return -if_modele.score_samples(X_plat)
@@ -510,12 +478,6 @@ def classification(texte, entrainer=False):
     )
 
     texte.append("\n### Précision, rappel et AP des modèles\n")
-    print(f"ACP1: {cout_acp1}")
-    print(f"ACP2: {cout_acp2}")
-    print(f"IF1: {cout_if1}")
-    print(f"IF2: {cout_if2}")
-    print(f"AE1: {cout_ae1}")
-    print(f"AE2: {cout_ae2}")
 
     precision_rappel_table = [
         ["Protocole 1", f"{cout_acp1['precision']:.2%}", f"{cout_acp1['rappel']:.2%}", f"{cout_acp1['ap']:.3f}",
@@ -535,9 +497,9 @@ def classification(texte, entrainer=False):
         )
     )
 
-
-
     (DOSSIER_PROJET / "resultats" / "pompes.md").write_text("\n".join(texte))
+    
+
 
 
 def lancer(entrainer=False):
@@ -546,6 +508,8 @@ def lancer(entrainer=False):
     texte = ["# Partie 3 - Maintenance des pompes (séries temporelles) : SKAB\n"]
 
     classification(texte, entrainer)
+    print("Résultats écrits dans", DOSSIER_RESULTATS / "pompes.md")
+
 
 if __name__ == "__main__":
     lancer(entrainer="--entrainer" in sys.argv)

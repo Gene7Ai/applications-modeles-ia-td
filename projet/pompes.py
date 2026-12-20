@@ -16,6 +16,7 @@ from sklearn.ensemble import IsolationForest
 from sklearn.metrics import average_precision_score, precision_recall_curve
 import math
 import torch
+import torch.nn as nn
 
 DOSSIER_PROJET = Path(__file__).resolve().parent
 sys.path.insert(0, str(DOSSIER_PROJET.parent / "outils"))
@@ -33,7 +34,7 @@ CAPTEURS = [
     "Pressure", "Temperature", "Thermocouple", "Voltage", "Volume Flow RateRMS"
 ]
 
-TAILLE_FENETRE = 48
+TAILLE_FENETRE = 32
 
 
     
@@ -112,17 +113,40 @@ def normaliser(valeurs, moyenne=None, ecart_type=None):
     return valeurs_normalisees, moyenne, ecart_type
 
 
-def construire_dataset(donnees, taille_fenetre=48, experiences="all"):
+def construire_dataset(donnees, pas_train=3, pas_eval=1, taille_fenetre=48, experiences="all"):
     #train_val_fichiers et test_fichiers sont des listes de dataframes
     train_val_fichiers, test_fichiers = separer_fichiers(donnees, experiences)
+    tous_fichiers = train_val_fichiers + test_fichiers
 
     #les trois series sont une serie de np.array, un array pour chaque fichier
     series_train = [donnees["anomaly-free"][CAPTEURS].values]
     series_val = []
     series_test = []
 
+    ids_test = {id(df) for df in test_fichiers}
 
-    for fichier in train_val_fichiers:
+    for fichier in tous_fichiers:
+        x = fichier[CAPTEURS].values
+        y = fichier["anomaly"].values
+
+        if len(x) <= taille_fenetre:
+            continue
+
+        if id(fichier) in ids_test:
+            #On évalue à partir de la 400ème seconde pour comparer au protocole du TP
+            x = x[400:]
+            y = y[400:]
+            if len(x) > taille_fenetre:
+                series_test.append((x, y))
+        else:
+            #On coupe avant l'arrivée de l'anomalie pour le jeu d'entraînement et de validation
+            x_sain, x_suite, y_suite = couper_avant_anomalie(fichier, taille_fenetre)
+            if len(x_sain) > taille_fenetre:
+                series_train.append(x_sain)
+            if len(x_suite) > taille_fenetre:
+                series_val.append((x_suite, y_suite))
+
+    """for fichier in train_val_fichiers:
         x_sain, x_suite, y_suite = couper_avant_anomalie(fichier, taille_fenetre)
         if len(x_sain) > taille_fenetre:
             series_train.append(x_sain)
@@ -134,7 +158,7 @@ def construire_dataset(donnees, taille_fenetre=48, experiences="all"):
         x = fichier[CAPTEURS].values[400:]
         y = fichier["anomaly"].values[400:]
         if len(x) > taille_fenetre:
-            series_test.append((x, y))
+            series_test.append((x, y))"""
     #à la fin de ces transformations, les membres de series_train[i] (avec i pour chaque fichier), sont des lignes contenant les valeurs pour chaque CAPTEUR
     #les membres de series_test[i] et series_val[i] sont des tuples (valeurs, étiquette = 1.0 ou 0.0)
 
@@ -145,13 +169,13 @@ def construire_dataset(donnees, taille_fenetre=48, experiences="all"):
     fenetres_train = []
     for serie in series_train :
         serie_normalisee, _,  _, = normaliser(serie, moyenne_train, ecart_type_train)
-        fenetres_train.append(creer_fenetres2(serie_normalisee, labels=None,taille_fenetres=taille_fenetre))
+        fenetres_train.append(creer_fenetres2(serie_normalisee, labels=None,taille_fenetres=taille_fenetre, pas=pas_train))
     X_train = np.concatenate(fenetres_train, axis=0)
 
     fenetres_val_x, fenetres_val_y = [], []
     for x,y in series_val:
         serie_normalisee, _, _, = normaliser(x, moyenne_train, ecart_type_train)
-        fx, fy = creer_fenetres2(serie_normalisee, labels= y, taille_fenetres=taille_fenetre)
+        fx, fy = creer_fenetres2(serie_normalisee, labels= y, taille_fenetres=taille_fenetre, pas=pas_eval)
         fenetres_val_x.append(fx)
         fenetres_val_y.append(fy)
     X_val = np.concatenate(fenetres_val_x, axis=0)
@@ -161,7 +185,7 @@ def construire_dataset(donnees, taille_fenetre=48, experiences="all"):
     fenetres_test_x, fenetres_test_y = [], []
     for x,y in series_test:
         serie_normalisee, _, _ = normaliser(x, moyenne_train, ecart_type_train)
-        fx, fy = creer_fenetres2(serie_normalisee, labels=y, taille_fenetres=taille_fenetre)
+        fx, fy = creer_fenetres2(serie_normalisee, labels=y, taille_fenetres=taille_fenetre, pas=pas_eval)
         fenetres_test_x.append(fx)
         fenetres_test_y.append(fy)
     X_test = np.concatenate(fenetres_test_x, axis=0)
@@ -263,7 +287,7 @@ def precision_rappel(scores, etiquettes, seuil):
     
     return precision, rappel
 
-def evaluer_cout(scores, etiquettes, seuil, cout_alerte=5, cout_oubli=100):
+def evaluer_cout(scores, etiquettes, seuil, cout_alerte=5, cout_oubli=150):
     """Calcule le nombre de faux positifs, de faux négatifs, la précision, le rappel
     ainsi que le cout total en se basant sur les couts donnés"""
     alertes = scores > seuil
@@ -281,6 +305,7 @@ def evaluer_cout(scores, etiquettes, seuil, cout_alerte=5, cout_oubli=100):
     ap = average_precision_score(etiquettes, scores)
     
     return {
+        "taille": len(scores),
         "fausses_alertes": fausses_alertes,
         "anomalies_manquees": anomalies_manquees,
         "cout_total": cout_total,
@@ -290,7 +315,7 @@ def evaluer_cout(scores, etiquettes, seuil, cout_alerte=5, cout_oubli=100):
     }
 
 
-def trouver_seuil_cout_metier(scores_val, y_val, cout_alerte=5, cout_oubli=100):
+def trouver_seuil_cout_metier(scores_val, y_val, cout_alerte=5, cout_oubli=200):
     """
     Cherce le centile qui minimise le cout métier toal et renvoie le seuil optimal
     """
@@ -314,7 +339,8 @@ class AutoencodeurConv(nn.Module):
     def __init__(self, canaux):
         super().__init__()
         self.encodeur = nn.Sequential(
-            nn.Conv1d(canaux, 16, 5, stride=2, padding=2), nn.ReLU(),   # longueur divisée par 2
+            nn.Conv1d(canaux, 16, 5, stride=2, padding=2), nn.ReLU(),
+            nn.Dropout(0.1),   # longueur divisée par 2
             nn.Conv1d(16, 32, 5, stride=2, padding=2), nn.ReLU(),       # encore divisée par 2
             nn.Conv1d(32, 8, 3, padding=1))                             # le code : 8 canaux
         self.decodeur = nn.Sequential(
@@ -326,7 +352,10 @@ class AutoencodeurConv(nn.Module):
         code = self.encodeur(x.transpose(1, 2))
         return self.decodeur(code).transpose(1, 2)
 
-def entrainer_autoencodeur(autoencodeur, X_train, epoques=10, taille_lot=64, lr=1e-3):
+def entrainer_autoencodeur(autoencodeur, X_train, epoques=30, taille_lot=64, lr=1e-3, device =None):
+    if device is None:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    autoencodeur = autoencodeur.to(device)
     autoencodeur.train()
     optimiseur = torch.optim.Adam(autoencodeur.parameters(), lr=lr)
     perte_mse = nn.MSELoss()
@@ -334,6 +363,8 @@ def entrainer_autoencodeur(autoencodeur, X_train, epoques=10, taille_lot=64, lr=
     pertes = []
     for _ in range(epoques):
         permutation = np.random.permutation(len(X_train))
+        perte_totale = 0.0
+
         for i in range(0, len(X_train), taille_lot):
             indices = permutation[i:i + taille_lot]
             lot = torch.tensor(X_train[indices], dtype=torch.float32)
@@ -344,93 +375,102 @@ def entrainer_autoencodeur(autoencodeur, X_train, epoques=10, taille_lot=64, lr=
             perte.backward()
             optimiseur.step()
 
-        pertes.append(perte.item())
+            perte_totale += perte.item() * len(indices)
+
+        pertes.append(perte_totale / len(X_train))
 
     return autoencodeur, pertes
 
-def score_autoencodeur(autoencodeur, X):
+def score_autoencodeur(autoencodeur, X, taille_lot=512, device=None, par_capteur=False):
+    """
+    Calcule la MSE de reconstruction pour chaque fenêtre du jeu de données fourni
+    """
+    if device is None:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    autoencodeur = autoencodeur.to(device)
+
+
     autoencodeur.eval()
     with torch.no_grad():
-        X_tensor = torch.tensor(X, dtype=torch.float32)
-        sortie = autoencodeur(X_tensor)
-        mse = ((sortie - X_tensor) ** 2).mean(dim=(1, 2)).numpy()
-    return mse
-
-"""autoencodeur = AutoencodeurConv(data_train.shape[2])
-
-autoencodeur, pertes = tp.entrainer_autoencodeur(autoencodeur, data_train, epoques=5)
-
-print(f"pertes : {pertes}")"""
-
-
-print("-----------------------------------")
-
-data_train1, data_val1, data_test1 = construire_dataset(skab_dict, TAILLE_FENETRE)
-data_train2, data_val2, data_test2 = construire_dataset_protocole_b(skab_dict, TAILLE_FENETRE)
-
-acp1 = entrainer_ACP(data_train1)
-acp2 = entrainer_ACP(data_train2)
-
-scores_val1 = score_acp(acp1, data_val1[0])
-scores_val2 = score_acp(acp2, data_val2[0])
-
-s1, _ = trouver_seuil_cout_metier(scores_val1, data_val1[1])
-s2, _ = trouver_seuil_cout_metier(scores_val2, data_val2[1])
-
-cout_val1 = evaluer_cout(scores_val1, data_val1[1], s1)
-cout_val2 = evaluer_cout(scores_val2, data_val2[1], s2)
-
-print(f"résultats validation protocole 1 :{cout_val1}")
-print(f"résultats validation protocole 2 : {cout_val2}")
-
-scores_test1 = score_acp(acp1, data_test1[0])
-scores_test2 = score_acp(acp2, data_test2[0])
-
-cout_test1 = evaluer_cout(scores_test1, data_test1[1], s1)
-cout_test2 = evaluer_cout(scores_test2, data_test2[1], s2)
-
-print("-------")
-
-print(f"résultats test protocole 1 :{cout_test1}")
-print(f"résultats test protocole 2 : {cout_test2}")
-
-print("------ isolation forest -------")
-test_if = entrainer_IsolationForest(data_train1)
-
-score_val_if_test = score_if(test_if, data_val1[0])
-s3, _ = trouver_seuil_cout_metier(score_val_if_test, data_val1[1])
-
-cout_if = evaluer_cout(score_val_if_test, data_val1[1], s3)
-print(cout_if)
+        mse_list = []
+        for i in range(0, len(X), taille_lot):
+            X_batch = torch.tensor(X[i:i + taille_lot], dtype=torch.float32)
+            X_batch = X_batch.to(device)
+            sortie = autoencodeur(X_batch)
+            dims = 1 if par_capteur else (1, 2)
+            mse = ((sortie - X_batch) ** 2).mean(dim=dims).numpy()
+            mse_list.append(mse)
+    return np.concatenate(mse_list)
 
 
-
-autoencodeur = AutoencodeurConv(len(CAPTEURS))
-autoencodeur, pertes = entrainer_autoencodeur(autoencodeur, data_train1, epoques=20)
-print(pertes)
-
-scores_val_ae_1 = score_autoencodeur(autoencodeur, data_val1[0])
-s4, _ = trouver_seuil_cout_metier(scores_val_ae_1, data_val1[1])
-cout_ae = evaluer_cout(scores_val_ae_1, data_val1[1], s4)
-print(cout_ae)
-scores_val_ae_2 = score_autoencodeur(autoencodeur, data_val2[0])
-s5, _ = trouver_seuil_cout_metier(scores_val_ae_2, data_val2[1])
-cout_ae2 = evaluer_cout(scores_val_ae_2, data_val2[1], s5)
-print(cout_ae2)
-print("------ autoencodeur test -------")
-
-scores_test_ae_1 = score_autoencodeur(autoencodeur, data_test1[0])
-cout_test_ae = evaluer_cout(scores_test_ae_1, data_test1[1], s4)
-print(f"résultats test autoencodeur protocole 1 : {cout_test_ae}")
-scores_test_ae_2 = score_autoencodeur(autoencodeur, data_test2[0])
-cout_test_ae2 = evaluer_cout(scores_test_ae_2, data_test2[1], s5)
-print(f"résultats test autoencodeur protocole 2 : {cout_test_ae2}")
-
-def classification():
+def classification(texte, entrainer=False):
     skab_dataset = tp.charger_skab()
+
+    #On construit les datasets pour les deux protocoles 
+    #Protocole 1: L'entraînement est composé de anomaly-free + le début de 80% des expériences avec anomalies (jusqu'à la première anomalie)
+    #Protocole 2 : L'entraînement est composé uniquement des 400 premières secondes de chaque expérience (avec ou sans anomalies)
+    #Le jeu de validation sert à trouver le seuil optimal pour chaque protocole, et le jeu de test sert à évaluer les performances finales des modèles
     
+    data_train1, data_val1, data_test1 = construire_dataset(skab_dataset, taille_fenetre=TAILLE_FENETRE)
+    data_train2, data_val2, data_test2 = construire_dataset_protocole_b(skab_dataset, taille_fenetre=TAILLE_FENETRE)
+    print (data_test1[0].shape, data_test2[0].shape)
+
+    acp1 = entrainer_ACP(data_train1)
+    acp2 = entrainer_ACP(data_train2)
+
+    iforest1 = entrainer_IsolationForest(data_train1)
+    iforest2 = entrainer_IsolationForest(data_train2)
+
+    texte.append("### Basline ACP et Isolation Forest ###\n")
+
+    if entrainer:
+        print("------ entraînement autoencodeur protocole 1 -------")
+        autoencodeur1 = AutoencodeurConv(len(CAPTEURS))
+        autoencodeur1, pertes1 = entrainer_autoencodeur(autoencodeur1, data_train1, epoques=30)
+        torch.save(autoencodeur1.state_dict(), DOSSIER_PROJET / "poids" / "autoencodeur_protocole1.pth")
+        #enregistrer les courbes de pertes pour visualisation
+
+
+        print("------ entraînement autoencodeur protocole 2 -------")
+        autoencodeur2 = AutoencodeurConv(len(CAPTEURS))
+        autoencodeur2, pertes2 = entrainer_autoencodeur(autoencodeur2, data_train2, epoques=30)
+        torch.save(autoencodeur2.state_dict(), DOSSIER_PROJET / "poids" / "autoencodeur_protocole2.pth")
+    else:
+        #charger les modèles autoencodeurs pré-entraînés
+        autoencodeur1 = AutoencodeurConv(len(CAPTEURS))
+        autoencodeur1.load_state_dict(torch.load(DOSSIER_PROJET / "poids" / "autoencodeur_protocole1.pth"))
+        autoencodeur2 = AutoencodeurConv(len(CAPTEURS))
+        autoencodeur2.load_state_dict(torch.load(DOSSIER_PROJET / "poids" / "autoencodeur_protocole2.pth"))
+
+    #On utilise le jeu de validation pour trouver le seuil optimal pour chaque modèle et chaque protocole
+
+    seuil_acp1, _ = trouver_seuil_cout_metier(score_acp(acp1, data_val1[0]), data_val1[1])
+    seuil_acp2, _ = trouver_seuil_cout_metier(score_acp(acp2, data_val2[0]), data_val2[1])
+    seuil_if1, _ = trouver_seuil_cout_metier(score_if(iforest1  , data_val1[0]), data_val1[1])
+    seuil_if2, _ = trouver_seuil_cout_metier(score_if(iforest2  , data_val2[0]), data_val2[1])
+    seuil_ae1, _ = trouver_seuil_cout_metier(score_autoencodeur(autoencodeur1, data_val1[0]), data_val1[1])
+    seuil_ae2, _ = trouver_seuil_cout_metier(score_autoencodeur(autoencodeur2, data_val2[0]), data_val2[1])
+
+    #On évalue les performances finales sur le jeu de test pour chaque modèle et chaque protocole
+    #(précision, rappel, AP, cout total, nombre de fausses alertes et d'anomalies manquées)
+
+    cout_acp1 = evaluer_cout(score_acp(acp1, data_test1[0]), data_test1[1], seuil_acp1)
+    cout_acp2 = evaluer_cout(score_acp(acp2, data_test2[0]), data_test2[1], seuil_acp2)
+    cout_if1 = evaluer_cout(score_if(iforest1, data_test1[0]), data_test1[1], seuil_if1)
+    cout_if2 = evaluer_cout(score_if(iforest2, data_test2[0]), data_test2[1], seuil_if2)
+    cout_ae1 = evaluer_cout(score_autoencodeur(autoencodeur1, data_test1[0]), data_test1[1], seuil_ae1)
+    cout_ae2 = evaluer_cout(score_autoencodeur(autoencodeur2, data_test2[0]), data_test2[1], seuil_ae2)
+
+
+
 
 
 def lancer(entrainer=False):
     DOSSIER_RESULTATS = DOSSIER_PROJET / "resultats"
     DOSSIER_RESULTATS.mkdir(exist_ok=True)
+    texte = ["Partie 3 - Maintenance des pompes (séries temporelles) : SKAB\n"]
+
+    classification(texte, entrainer)
+
+if __name__ == "__main__":
+    lancer(entrainer="--entrainer" in sys.argv)

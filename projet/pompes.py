@@ -497,7 +497,7 @@ def classification(texte, entrainer=False):
         )
     )
 
-    (DOSSIER_PROJET / "resultats" / "pompes.md").write_text("\n".join(texte))
+    (DOSSIER_PROJET / "resultats" / "pompes.md").write_text("\n".join(texte), encoding="utf-8")
     
 
 

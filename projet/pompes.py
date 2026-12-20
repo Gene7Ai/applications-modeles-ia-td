@@ -35,6 +35,8 @@ CAPTEURS = [
 ]
 
 TAILLE_FENETRE = 32
+COUT_ALERTE = 5
+COUT_OUBLI = 100
 
 
     
@@ -287,7 +289,7 @@ def precision_rappel(scores, etiquettes, seuil):
     
     return precision, rappel
 
-def evaluer_cout(scores, etiquettes, seuil, cout_alerte=5, cout_oubli=150):
+def evaluer_cout(scores, etiquettes, seuil, cout_alerte=COUT_ALERTE, cout_oubli=COUT_OUBLI):
     """Calcule le nombre de faux positifs, de faux négatifs, la précision, le rappel
     ainsi que le cout total en se basant sur les couts donnés"""
     alertes = scores > seuil
@@ -315,7 +317,7 @@ def evaluer_cout(scores, etiquettes, seuil, cout_alerte=5, cout_oubli=150):
     }
 
 
-def trouver_seuil_cout_metier(scores_val, y_val, cout_alerte=5, cout_oubli=200):
+def trouver_seuil_cout_metier(scores_val, y_val, cout_alerte=COUT_ALERTE, cout_oubli=COUT_OUBLI):
     """
     Cherce le centile qui minimise le cout métier toal et renvoie le seuil optimal
     """
@@ -339,8 +341,7 @@ class AutoencodeurConv(nn.Module):
     def __init__(self, canaux):
         super().__init__()
         self.encodeur = nn.Sequential(
-            nn.Conv1d(canaux, 16, 5, stride=2, padding=2), nn.ReLU(),
-            nn.Dropout(0.1),   # longueur divisée par 2
+            nn.Conv1d(canaux, 16, 5, stride=2, padding=2), nn.ReLU(), # longueur divisée par 2
             nn.Conv1d(16, 32, 5, stride=2, padding=2), nn.ReLU(),       # encore divisée par 2
             nn.Conv1d(32, 8, 3, padding=1))                             # le code : 8 canaux
         self.decodeur = nn.Sequential(
@@ -357,7 +358,7 @@ def entrainer_autoencodeur(autoencodeur, X_train, epoques=30, taille_lot=64, lr=
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     autoencodeur = autoencodeur.to(device)
     autoencodeur.train()
-    optimiseur = torch.optim.Adam(autoencodeur.parameters(), lr=lr)
+    optimiseur = torch.optim.Adam(autoencodeur.parameters(), lr=lr, weight_decay=1e-4)
     perte_mse = nn.MSELoss()
 
     pertes = []
@@ -403,6 +404,17 @@ def score_autoencodeur(autoencodeur, X, taille_lot=512, device=None, par_capteur
     return np.concatenate(mse_list)
 
 
+def formater_tableau_md(colonnes, lignes):
+    """Génère une chaîne représentant un tableau Markdown propre."""
+    entete = "| " + " | ".join(colonnes) + " |\n"
+    separateur = "| " + " | ".join(["---"] * len(colonnes)) + " |\n"
+    corps = "".join(
+        "| " + " | ".join(str(val) for val in ligne) + " |\n"
+        for ligne in lignes
+    )
+    return entete + separateur + corps + "\n"
+
+
 def classification(texte, entrainer=False):
     skab_dataset = tp.charger_skab()
 
@@ -415,13 +427,33 @@ def classification(texte, entrainer=False):
     data_train2, data_val2, data_test2 = construire_dataset_protocole_b(skab_dataset, taille_fenetre=TAILLE_FENETRE)
     print (data_test1[0].shape, data_test2[0].shape)
 
+    lignes_tailles = [
+        [
+            "Protocole 1 (Fichiers inconnus / Global)",
+            f"{len(data_train1)} fenêtres",
+            f"{len(data_val1[0])} fenêtres ({data_val1[1].mean():.1%} anom.)",
+            f"{len(data_test1[0])} fenêtres ({data_test1[1].mean():.1%} anom.)",
+        ],
+        [
+            "Protocole 2 (Protocole B TP / Local 400s)",
+            f"{len(data_train2)} fenêtres",
+            f"{len(data_val2[0])} fenêtres ({data_val2[1].mean():.1%} anom.)",
+            f"{len(data_test2[0])} fenêtres ({data_test2[1].mean():.1%} anom.)",
+        ],
+    ]
+    texte.append(
+        formater_tableau_md(
+            ["Protocole", "Entraînement (Train)", "Validation (Val)", "Test"],
+            lignes_tailles,
+        )
+    )
+
     acp1 = entrainer_ACP(data_train1)
     acp2 = entrainer_ACP(data_train2)
 
     iforest1 = entrainer_IsolationForest(data_train1)
     iforest2 = entrainer_IsolationForest(data_train2)
 
-    texte.append("### Basline ACP et Isolation Forest ###\n")
 
     if entrainer:
         print("------ entraînement autoencodeur protocole 1 -------")
@@ -450,7 +482,7 @@ def classification(texte, entrainer=False):
     seuil_if2, _ = trouver_seuil_cout_metier(score_if(iforest2  , data_val2[0]), data_val2[1])
     seuil_ae1, _ = trouver_seuil_cout_metier(score_autoencodeur(autoencodeur1, data_val1[0]), data_val1[1])
     seuil_ae2, _ = trouver_seuil_cout_metier(score_autoencodeur(autoencodeur2, data_val2[0]), data_val2[1])
-
+    
     #On évalue les performances finales sur le jeu de test pour chaque modèle et chaque protocole
     #(précision, rappel, AP, cout total, nombre de fausses alertes et d'anomalies manquées)
 
@@ -461,14 +493,57 @@ def classification(texte, entrainer=False):
     cout_ae1 = evaluer_cout(score_autoencodeur(autoencodeur1, data_test1[0]), data_test1[1], seuil_ae1)
     cout_ae2 = evaluer_cout(score_autoencodeur(autoencodeur2, data_test2[0]), data_test2[1], seuil_ae2)
 
+    texte.append("### Coûts métiers des modèles\n")
+    texte.append("Le coût métier total est calculé comme suit :\n")
+    texte.append(f"- Coût par fausse alerte : {COUT_ALERTE}\n")
+    texte.append(f"- Coût par anomalie manquée : {COUT_OUBLI}\n")
+
+    couts_metiers = [
+            ["Protocole 1", f"{cout_acp1["cout_total"]}", f"{cout_if1["cout_total"]}", f"{cout_ae1["cout_total"]}"],
+            ["Protocole 2", f"{cout_acp2["cout_total"]}", f"{cout_if2["cout_total"]}", f"{cout_ae2["cout_total"]}"]
+        ]
+    texte.append(
+        formater_tableau_md(
+            ["Protocole", "ACP (cout total)", "Isolation Forest (cout total)", "Autoencodeur (cout total)"],
+            couts_metiers,
+        )
+    )
+
+    texte.append("\n### Précision, rappel et AP des modèles\n")
+    print(f"ACP1: {cout_acp1}")
+    print(f"ACP2: {cout_acp2}")
+    print(f"IF1: {cout_if1}")
+    print(f"IF2: {cout_if2}")
+    print(f"AE1: {cout_ae1}")
+    print(f"AE2: {cout_ae2}")
+
+    precision_rappel_table = [
+        ["Protocole 1", f"{cout_acp1['precision']:.2%}", f"{cout_acp1['rappel']:.2%}", f"{cout_acp1['ap']:.3f}",
+         f"{cout_if1['precision']:.2%}", f"{cout_if1['rappel']:.2%}", f"{cout_if1['ap']:.3f}",
+         f"{cout_ae1['precision']:.2%}", f"{cout_ae1['rappel']:.2%}", f"{cout_ae1['ap']:.3f}"],
+        ["Protocole 2", f"{cout_acp2['precision']:.2%}", f"{cout_acp2['rappel']:.2%}", f"{cout_acp2['ap']:.3f}",
+         f"{cout_if2['precision']:.2%}", f"{cout_if2['rappel']:.2%}", f"{cout_if2['ap']:.3f}",
+         f"{cout_ae2['precision']:.2%}", f"{cout_ae2['rappel']:.2%}", f"{cout_ae2['ap']:.3f}"]
+    ]
+    texte.append(
+        formater_tableau_md(
+            ["Protocole",
+             "ACP Precision", "ACP Rappel", "ACP AP",
+             "IF Precision", "IF Rappel", "IF AP",
+             "AE Precision", "AE Rappel", "AE AP"],
+            precision_rappel_table,
+        )
+    )
 
 
+
+    (DOSSIER_PROJET / "resultats" / "pompes.md").write_text("\n".join(texte))
 
 
 def lancer(entrainer=False):
     DOSSIER_RESULTATS = DOSSIER_PROJET / "resultats"
     DOSSIER_RESULTATS.mkdir(exist_ok=True)
-    texte = ["Partie 3 - Maintenance des pompes (séries temporelles) : SKAB\n"]
+    texte = ["# Partie 3 - Maintenance des pompes (séries temporelles) : SKAB\n"]
 
     classification(texte, entrainer)
 
